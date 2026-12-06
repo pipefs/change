@@ -286,7 +286,7 @@ public sealed class PlanetTransfer : MonoBehaviour
 
     private void Update()
     {
-        if (!tripInProgress) return;
+        if (!tripInProgress || GameManager.IsRunPaused) return;
         if (travellingPlayer == null || travellingBody == null ||
             !travellingPlayer.isActiveAndEnabled || !travellingPlayer.IsTransferring ||
             seatPoint == null)

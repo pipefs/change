@@ -66,6 +66,7 @@ public static class AudioRouting
         internal string Parameter { get; }
         private readonly string preferenceKey;
         private float? baselineDecibels;
+        private bool muted;
 
         internal VolumeControl(string parameter)
         {
@@ -73,7 +74,18 @@ public static class AudioRouting
             preferenceKey = "Audio." + parameter;
         }
 
-        internal void ResetBaseline() => baselineDecibels = null;
+        internal void ResetBaseline()
+        {
+            baselineDecibels = null;
+            muted = false;
+        }
+
+        internal void SetMuted(bool value)
+        {
+            if (muted == value) return;
+            muted = value;
+            Restore(out _);
+        }
 
         internal bool Restore(out float volume)
         {
@@ -105,7 +117,7 @@ public static class AudioRouting
             AudioMixer routingMixer = Mixer;
             if (routingMixer == null || !baselineDecibels.HasValue) return false;
 
-            float decibels = volume > 0f
+            float decibels = !muted && volume > 0f
                 ? Mathf.Max(MinimumDecibels, baselineDecibels.Value + 20f * Mathf.Log10(volume))
                 : MinimumDecibels;
             return routingMixer.SetFloat(Parameter, decibels);

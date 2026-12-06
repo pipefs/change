@@ -1,10 +1,10 @@
 using UnityEngine;
-using UnityEngine.EventSystems;
-using UnityEngine.Events;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 [DisallowMultipleComponent]
 [RequireComponent(typeof(Canvas), typeof(CanvasGroup), typeof(GraphicRaycaster))]
+[RequireComponent(typeof(MenuPicker))]
 public sealed class MainMenuUI : MonoBehaviour
 {
     [Header("Panels")]
@@ -15,21 +15,18 @@ public sealed class MainMenuUI : MonoBehaviour
     [SerializeField] private Button playButton;
     [SerializeField] private Button optionsButton;
     [SerializeField] private Button quitButton;
-    [SerializeField] private Button backButton;
+
+    [SerializeField] private Sprite pickerSprite;
 
     [Header("Menu Audio")]
     [SerializeField] private AudioClip menuMusic;
     [SerializeField] private AudioClip menuAmbience;
     [SerializeField, Range(0f, 1f)] private float menuAmbienceVolume = 0.75f;
 
-    [Header("Volume Sliders")]
-    [SerializeField] private Slider masterSlider;
-    [SerializeField] private Slider musicSlider;
-    [SerializeField] private Slider sfxSlider;
-
     private CanvasGroup root;
     private GameManager gameManager;
-    private bool preferencesChanged;
+    private MenuAudioPanel audioMenu;
+    private MenuPicker picker;
 
     private void Awake()
     {
@@ -38,6 +35,8 @@ public sealed class MainMenuUI : MonoBehaviour
             gameObject.AddComponent<GraphicRaycaster>();
 
         root = GetComponent<CanvasGroup>();
+        picker = GetComponent<MenuPicker>();
+        if (picker == null) picker = gameObject.AddComponent<MenuPicker>();
         Hide();
     }
 
@@ -47,21 +46,18 @@ public sealed class MainMenuUI : MonoBehaviour
             mainPanel == audioPanel || mainPanel.transform.IsChildOf(audioPanel.transform) ||
             audioPanel.transform.IsChildOf(mainPanel.transform) ||
             !IsPanelControl(playButton, mainPanel) || !IsPanelControl(optionsButton, mainPanel) ||
-            !IsPanelControl(quitButton, mainPanel) || !IsPanelControl(backButton, audioPanel) ||
-            !IsPanelControl(masterSlider, audioPanel) || !IsPanelControl(musicSlider, audioPanel) ||
-            !IsPanelControl(sfxSlider, audioPanel))
+            !IsPanelControl(quitButton, mainPanel) || !audioPanel.TryGetComponent(out audioMenu))
         {
-            Debug.LogError("MainMenuUI: assign two separate active panels and their buttons and volume sliders.", this);
+            Debug.LogError("MainMenuUI: assign the main panel and its buttons, and an Audio Panel with MenuAudioPanel.", this);
             return false;
         }
 
+        if (!audioMenu.Initialize(BackToMainMenu)) return false;
+
         gameManager = manager;
-        InitializeSlider(masterSlider, AudioRouting.MasterVolume, SetMasterVolume);
-        InitializeSlider(musicSlider, AudioRouting.MusicVolume, SetMusicVolume);
-        InitializeSlider(sfxSlider, AudioRouting.SfxVolume, SetSfxVolume);
+        picker.ConfigureAppearance(pickerSprite, playButton, optionsButton, quitButton);
         playButton.onClick.AddListener(Play);
         optionsButton.onClick.AddListener(ShowOptions);
-        backButton.onClick.AddListener(BackToMainMenu);
         quitButton.onClick.AddListener(Quit);
         return true;
     }
@@ -69,43 +65,37 @@ public sealed class MainMenuUI : MonoBehaviour
     internal void Show()
     {
         SetVisible(root, true);
-        Cursor.lockState = CursorLockMode.None;
-        Cursor.visible = true;
         ShowMainPanel(playButton);
         MusicManager.PlayMainMenu(menuMusic, menuAmbience, menuAmbienceVolume);
     }
 
     internal void Hide()
     {
+        audioMenu?.Close();
         SetVisible(root, false);
         SetVisible(mainPanel, false);
         SetVisible(audioPanel, false);
 
-        EventSystem events = EventSystem.current;
-        if (events != null && events.currentSelectedGameObject != null &&
-            events.currentSelectedGameObject.transform.IsChildOf(transform))
-            events.SetSelectedGameObject(null);
+        picker.HidePanel();
     }
 
     private void ShowMainPanel(Button selection)
     {
+        audioMenu.Close();
         SetVisible(audioPanel, false);
         SetVisible(mainPanel, true);
-        Select(selection);
+        picker.ShowPanel(selection, playButton, optionsButton, quitButton);
     }
 
     private void ShowOptions()
     {
+        picker.HidePanel();
         SetVisible(mainPanel, false);
         SetVisible(audioPanel, true);
-        Select(masterSlider.IsInteractable() ? (Selectable)masterSlider : backButton);
+        audioMenu.Open();
     }
 
-    private void BackToMainMenu()
-    {
-        SavePreferences();
-        ShowMainPanel(optionsButton);
-    }
+    private void BackToMainMenu() => ShowMainPanel(optionsButton);
 
     private void Play()
     {
@@ -127,49 +117,15 @@ public sealed class MainMenuUI : MonoBehaviour
         group.blocksRaycasts = visible;
     }
 
-    private static void Select(Selectable control)
+    private void Update()
     {
-        if (EventSystem.current != null)
-            EventSystem.current.SetSelectedGameObject(control.gameObject);
-    }
-
-    private void InitializeSlider(Slider slider, AudioRouting.VolumeControl volume, UnityAction<float> onChange)
-    {
-        slider.minValue = 0f;
-        slider.maxValue = 100f;
-        slider.wholeNumbers = true;
-        bool ready = volume.Restore(out float value);
-        slider.SetValueWithoutNotify(value * 100f);
-        if (ready) slider.onValueChanged.AddListener(onChange);
-        else DisableSlider(slider, volume);
-    }
-
-    private void SetMasterVolume(float percent) => SetVolume(masterSlider, AudioRouting.MasterVolume, percent);
-    private void SetMusicVolume(float percent) => SetVolume(musicSlider, AudioRouting.MusicVolume, percent);
-    private void SetSfxVolume(float percent) => SetVolume(sfxSlider, AudioRouting.SfxVolume, percent);
-
-    private void SetVolume(Slider slider, AudioRouting.VolumeControl volume, float percent)
-    {
-        if (volume.TrySet(percent / 100f)) preferencesChanged = true;
-        else DisableSlider(slider, volume);
-    }
-
-    private void DisableSlider(Slider slider, AudioRouting.VolumeControl volume)
-    {
-        slider.interactable = false;
-        Debug.LogWarning($"MainMenuUI: could not set mixer parameter '{volume.Parameter}'. Check Exposed Parameters.", this);
-    }
-
-    private void SavePreferences()
-    {
-        if (!preferencesChanged) return;
-        PlayerPrefs.Save();
-        preferencesChanged = false;
+        if (audioMenu != null && root.interactable && audioPanel.interactable &&
+            Keyboard.current?.escapeKey.wasPressedThisFrame == true)
+            BackToMainMenu();
     }
 
     private void Quit()
     {
-        SavePreferences();
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
 #else
@@ -177,17 +133,12 @@ public sealed class MainMenuUI : MonoBehaviour
 #endif
     }
 
-    private void OnDisable() => SavePreferences();
-    private void OnApplicationQuit() => SavePreferences();
+    private void OnDisable() => audioMenu?.Close();
 
     private void OnDestroy()
     {
         if (playButton != null) playButton.onClick.RemoveListener(Play);
         if (optionsButton != null) optionsButton.onClick.RemoveListener(ShowOptions);
-        if (backButton != null) backButton.onClick.RemoveListener(BackToMainMenu);
         if (quitButton != null) quitButton.onClick.RemoveListener(Quit);
-        if (masterSlider != null) masterSlider.onValueChanged.RemoveListener(SetMasterVolume);
-        if (musicSlider != null) musicSlider.onValueChanged.RemoveListener(SetMusicVolume);
-        if (sfxSlider != null) sfxSlider.onValueChanged.RemoveListener(SetSfxVolume);
     }
 }

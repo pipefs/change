@@ -7,23 +7,32 @@ using UnityEngine.SceneManagement;
 [DisallowMultipleComponent]
 public sealed class GameManager : MonoBehaviour
 {
+    // Subtracting frame timestamps can put an exact boundary just below its integer.
     private const double RunClockBoundaryTolerance = 0.000001d;
     private const int CountdownLength = 3;
     internal const float CountdownStepDuration = 1f;
     internal const float CountdownGoDuration = 0.6f;
 
     public static GameManager Instance { get; private set; }
-    public enum GameState { Playing, Defeat, Victory, Countdown, Restarting, MainMenu }
+    public enum GameState { Playing, Defeat, Victory, Countdown, Restarting, MainMenu, Paused, ResumeCountdown }
 
     internal static bool IsInMainMenu => Instance != null && Instance.State == GameState.MainMenu;
+    internal static bool IsPauseMenuOpen => Instance != null && Instance.State == GameState.Paused;
+    internal static bool IsMenuCursorVisible => IsInMainMenu || IsPauseMenuOpen ||
+        (Instance != null && Instance.State == GameState.Victory &&
+         Instance.victoryMenu != null && Instance.victoryMenu.isActiveAndEnabled);
+    internal static bool IsRunPaused => Instance != null &&
+        (Instance.State == GameState.Paused || Instance.State == GameState.ResumeCountdown);
+    internal bool PauseMenuAvailable => pauseUIReady && pauseUI != null && pauseUI.isActiveAndEnabled;
     internal static bool GameplayControlsBlocked => Instance != null &&
-        (Instance.State == GameState.MainMenu || Instance.State == GameState.Countdown ||
+        (IsRunPaused || Instance.State == GameState.MainMenu || Instance.State == GameState.Countdown ||
             Instance.State == GameState.Restarting ||
             Instance.runStartFrame == Time.frameCount);
 
     [Header("Startup UI")]
     [SerializeField] private MainMenuUI mainMenuUI;
     [SerializeField] private CanvasGroup gameplayCanvasGroup;
+    [SerializeField] private PauseUI pauseUI;
 
     [Header("Player")]
     [SerializeField] private Rigidbody playerRigidbody;
@@ -67,21 +76,32 @@ public sealed class GameManager : MonoBehaviour
     public event Action<int, int> CoinsChanged;
 
     public GameState State { get; private set; } = GameState.MainMenu;
-    public long RunElapsedCentiseconds => State == GameState.Victory || State == GameState.Restarting
-        ? completedRunCentiseconds : ReadRunClock();
+    public long RunElapsedCentiseconds => (long)(RunElapsedSeconds * 100d + RunClockBoundaryTolerance);
+    internal long RunElapsedMilliseconds => (long)(RunElapsedSeconds * 1000d + RunClockBoundaryTolerance * 10d);
+    private double RunElapsedSeconds => State == GameState.Victory || State == GameState.Restarting
+        ? completedRunSeconds : ReadRunClockSeconds();
     internal bool RunUsesDebugLeaderboard { get; private set; }
     internal int CountdownStep { get; private set; } = -1;
     internal event Action<int> CountdownChanged;
 
     private static int? countdownOnReloadScene;
     private double countdownEndsAt;
+    private double goShownAt;
     private double? runStartedAt;
-    private long completedRunCentiseconds;
+    private double? runPausedAt;
+    private double completedRunSeconds;
     private int runStartFrame = -1;
     private bool ownsWorldPause;
     private float timeScaleBeforePause;
     private double? restartKeyPressedAt;
     private bool respawnOnRestartKeyRelease;
+    private bool pauseUIReady;
+    private VictoryUI victoryMenu;
+    private bool cursorWasLocked;
+    private bool restoreCursorLock;
+#if UNITY_WEBGL && !UNITY_EDITOR
+    private bool wasFullScreen;
+#endif
 
     public Checkpoint CurrentCheckpoint { get; private set; }
     private Transform currentArrivalPoint;
@@ -143,6 +163,10 @@ public sealed class GameManager : MonoBehaviour
         if (dimensionManager != null)
             initialDimension = dimensionManager.CurrentDimension;
 
+        pauseUIReady = pauseUI != null && pauseUI.Initialize(this);
+#if UNITY_WEBGL && !UNITY_EDITOR
+        if (pauseUIReady) WebGLInput.stickyCursorLock = false;
+#endif
         bool skipMenu = countdownOnReloadScene == gameObject.scene.buildIndex;
         countdownOnReloadScene = null;
         if (mainMenuUI != null && mainMenuUI.Initialize(this) && !skipMenu)
@@ -158,11 +182,9 @@ public sealed class GameManager : MonoBehaviour
     {
         if (!isActiveAndEnabled || State != GameState.MainMenu) return;
 
-        State = GameState.Countdown;
         if (mainMenuUI != null) mainMenuUI.Hide();
         SetGameplayHudVisible(true);
-        countdownEndsAt = Time.unscaledTimeAsDouble + CountdownLength * CountdownStepDuration;
-        SetCountdownStep(CountdownLength);
+        BeginCountdown(GameState.Countdown);
     }
 
     private void SetGameplayHudVisible(bool visible)
@@ -175,9 +197,11 @@ public sealed class GameManager : MonoBehaviour
 
     private void OnEnable()
     {
-        if (Instance == this && (State == GameState.MainMenu || State == GameState.Countdown ||
+        if (Instance == this && (IsRunPaused || State == GameState.MainMenu || State == GameState.Countdown ||
             State == GameState.Restarting))
             PauseWorld();
+        if (Instance == this && IsRunPaused)
+            AudioRouting.SfxVolume.SetMuted(true);
     }
 
     private void OnDisable()
@@ -195,22 +219,88 @@ public sealed class GameManager : MonoBehaviour
     {
         Keyboard keyboard = Keyboard.current;
         double now = Time.unscaledTimeAsDouble;
+        if (UpdatePauseInput(keyboard, now)) return;
         if (UpdateRestartInput(keyboard, now)) return;
 
-        if (State == GameState.Countdown)
+        if (State == GameState.Countdown || State == GameState.ResumeCountdown)
         {
             UpdateCountdown(now);
             return;
         }
         if (State != GameState.Playing) return;
 
-        if (CountdownStep == 0 && now - runStartedAt.Value >= CountdownGoDuration)
+        if (CountdownStep == 0 && now - goShownAt >= CountdownGoDuration)
             SetCountdownStep(-1);
 
         if (!debug) return;
         RunUsesDebugLeaderboard = true;
         if (keyboard?.f9Key.wasPressedThisFrame == true)
             TryCollectNucleo();
+    }
+
+    private void LateUpdate()
+    {
+        bool menuOpen = IsMenuCursorVisible;
+        if (menuOpen && Cursor.lockState != CursorLockMode.None)
+            Cursor.lockState = CursorLockMode.None;
+        bool visible = menuOpen && (!IsPauseMenuOpen || pauseUI.WantsCursorVisible);
+        if (Cursor.visible != visible)
+            Cursor.visible = visible;
+    }
+
+    internal void ShowVictoryMenu(VictoryUI menu) => victoryMenu = menu;
+
+    private bool UpdatePauseInput(Keyboard keyboard, double now)
+    {
+        bool cursorLocked = Cursor.lockState == CursorLockMode.Locked;
+        bool hadCursorLock = cursorLocked || cursorWasLocked;
+        bool browserReleasedCapture = false;
+#if UNITY_WEBGL && !UNITY_EDITOR
+        bool fullScreen = Screen.fullScreen;
+        browserReleasedCapture = (cursorWasLocked && !cursorLocked) || (wasFullScreen && !fullScreen);
+        wasFullScreen = fullScreen;
+#endif
+        cursorWasLocked = cursorLocked;
+        if (!PauseMenuAvailable) return false;
+
+        bool escapePressed = keyboard?.escapeKey.wasPressedThisFrame == true;
+        bool pauseKeyPressed = keyboard?.pKey.wasPressedThisFrame == true;
+        if (State == GameState.Paused)
+        {
+            if (escapePressed || pauseKeyPressed) pauseUI.BackOrResume();
+            return true;
+        }
+
+        if (State != GameState.Playing || (!escapePressed && !pauseKeyPressed && !browserReleasedCapture))
+            return false;
+
+        restoreCursorLock = hadCursorLock;
+        runPausedAt = now;
+        restartKeyPressedAt = null;
+        State = GameState.Paused;
+        PauseWorld();
+        AudioRouting.SfxVolume.SetMuted(true);
+        SetCountdownStep(-1);
+        SetGameplayHudVisible(false);
+        pauseUI.Show();
+        return true;
+    }
+
+    internal void ResumeRun()
+    {
+        if (State != GameState.Paused) return;
+
+        pauseUI.Hide();
+        SetGameplayHudVisible(true);
+        BeginCountdown(GameState.ResumeCountdown);
+        if (restoreCursorLock)
+            Cursor.lockState = CursorLockMode.Locked;
+    }
+
+    internal void ReturnToMainMenu()
+    {
+        if (State == GameState.Paused && ReloadScene(skipMainMenu: false))
+            pauseUI.Hide();
     }
 
     private bool UpdateRestartInput(Keyboard keyboard, double now)
@@ -229,6 +319,9 @@ public sealed class GameManager : MonoBehaviour
         }
 
         if (!restartKeyPressedAt.HasValue) return false;
+        if (playerController != null && playerController.IsTransferring)
+            respawnOnRestartKeyRelease = false;
+
         if (!restartKey.isPressed && !restartKey.wasReleasedThisFrame)
         {
             restartKeyPressedAt = null;
@@ -238,7 +331,7 @@ public sealed class GameManager : MonoBehaviour
         if (now - restartKeyPressedAt.Value >= Mathf.Max(0.1f, restartHoldDuration))
         {
             restartKeyPressedAt = null;
-            return TryRestartScene();
+            return ReloadScene(skipMainMenu: true);
         }
 
         if (!restartKey.isPressed)
@@ -250,6 +343,13 @@ public sealed class GameManager : MonoBehaviour
         return false;
     }
 
+    private void BeginCountdown(GameState countdownState)
+    {
+        State = countdownState;
+        countdownEndsAt = Time.unscaledTimeAsDouble + CountdownLength * CountdownStepDuration;
+        SetCountdownStep(CountdownLength);
+    }
+
     private void UpdateCountdown(double now)
     {
         double remaining = countdownEndsAt - now;
@@ -259,9 +359,19 @@ public sealed class GameManager : MonoBehaviour
             return;
         }
 
-        runStartedAt = now;
+        if (State == GameState.ResumeCountdown)
+        {
+            runStartedAt += now - runPausedAt.Value;
+            runPausedAt = null;
+        }
+        else
+        {
+            runStartedAt = now;
+            RunUsesDebugLeaderboard = debug;
+        }
+
+        goShownAt = now;
         runStartFrame = Time.frameCount;
-        RunUsesDebugLeaderboard = debug;
         State = GameState.Playing;
         ResumeWorld();
         SetCountdownStep(0);
@@ -274,20 +384,20 @@ public sealed class GameManager : MonoBehaviour
         CountdownChanged?.Invoke(step);
     }
 
-    private bool TryRestartScene()
+    private bool ReloadScene(bool skipMainMenu)
     {
         Scene scene = SceneManager.GetActiveScene();
         if (scene.buildIndex < 0)
         {
-            Debug.LogError($"GameManager could not restart '{scene.name}'. Add it to the build's scene list.", this);
+            Debug.LogError($"GameManager could not reload '{scene.name}'. Add it to the build's scene list.", this);
             return false;
         }
 
         if (SceneManager.LoadSceneAsync(scene.buildIndex, LoadSceneMode.Single) == null)
             return false;
 
-        countdownOnReloadScene = scene.buildIndex;
-        completedRunCentiseconds = ReadRunClock();
+        countdownOnReloadScene = skipMainMenu ? scene.buildIndex : null;
+        completedRunSeconds = ReadRunClockSeconds();
         State = GameState.Restarting;
         PauseWorld();
         SetCountdownStep(-1);
@@ -307,6 +417,7 @@ public sealed class GameManager : MonoBehaviour
         if (!ownsWorldPause) return;
         Time.timeScale = timeScaleBeforePause;
         ownsWorldPause = false;
+        AudioRouting.SfxVolume.SetMuted(false);
     }
 
     /// <summary>Counts a Nucleo once, only during play and while progress is incomplete.</summary>
@@ -387,17 +498,21 @@ public sealed class GameManager : MonoBehaviour
     }
 
     /// <summary>Defeat is transient: immediately respawn and return to Playing.</summary>
-    public void Die()
+    public void Die() => Die(Defeat.DefeatType.Normal);
+
+    public void Die(Defeat.DefeatType defeatType)
     {
         if (State != GameState.Playing) return;
         State = GameState.Defeat;
         PlayerDied?.Invoke();
         if (deathClip != null)
             SfxPlayer.PlayAtPoint(deathClip, playerRigidbody.position, deathVolume);
-        Respawn();
+        Respawn(defeatType);
     }
 
-    public void Respawn()
+    public void Respawn() => Respawn(Defeat.DefeatType.Normal);
+
+    private void Respawn(Defeat.DefeatType defeatType)
     {
         if (playerRigidbody == null || (State != GameState.Playing && State != GameState.Defeat))
             return;
@@ -416,6 +531,19 @@ public sealed class GameManager : MonoBehaviour
             hasStartingPoint ? startingPointRotation : playerRigidbody.rotation;
         DimensionManager.Dimension destinationDimension = currentArrivalPoint != null || CurrentCheckpoint != null
             ? checkpointDimension : initialDimension;
+
+        if (defeatType == Defeat.DefeatType.Special && playerController != null)
+        {
+            // Cleanup can move or re-enable level geometry before the destination is checked.
+            Physics.SyncTransforms();
+            if (playerController.TryGetSafeRespawnPose(out Pose safePose))
+            {
+                position = safePose.position;
+                rotation = safePose.rotation;
+                if (dimensionManager != null)
+                    destinationDimension = dimensionManager.CurrentDimension;
+            }
+        }
 
         playerRigidbody.isKinematic = true;
         playerRigidbody.detectCollisions = false;
@@ -447,7 +575,7 @@ public sealed class GameManager : MonoBehaviour
     public void Win()
     {
         if (State != GameState.Playing) return;
-        completedRunCentiseconds = ReadRunClock();
+        completedRunSeconds = ReadRunClockSeconds();
         RunUsesDebugLeaderboard |= debug;
         State = GameState.Victory;
         SetCountdownStep(-1);
@@ -464,13 +592,12 @@ public sealed class GameManager : MonoBehaviour
         playerRigidbody.detectCollisions = false;
     }
 
-    private long ReadRunClock()
+    private double ReadRunClockSeconds()
     {
-        if (!runStartedAt.HasValue) return 0L;
+        if (!runStartedAt.HasValue) return 0d;
 
-        double centiseconds = Math.Max(0d, Time.unscaledTimeAsDouble - runStartedAt.Value) * 100d;
-        // Subtracting frame timestamps can put an exact boundary just below its integer.
-        return (long)(centiseconds + RunClockBoundaryTolerance);
+        double clockTime = runPausedAt ?? Time.unscaledTimeAsDouble;
+        return Math.Max(0d, clockTime - runStartedAt.Value);
     }
 
     private void OnDestroy()

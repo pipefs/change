@@ -5,6 +5,7 @@ using System.Globalization;
 using PrimeTween;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
@@ -63,9 +64,10 @@ public sealed class VictoryUI : MonoBehaviour
     {
         public string initials;
         public long centiseconds;
+        public long milliseconds;
         public int coins;
 
-        public long Score => InitialScore - centiseconds / 10 + (long)coins * PointsPerCoin;
+        public long Score => InitialScore - milliseconds / 100 + (long)coins * PointsPerCoin;
     }
 
     [Serializable]
@@ -112,6 +114,15 @@ public sealed class VictoryUI : MonoBehaviour
         StopAllCoroutines();
         if (activeTween.isAlive) activeTween.Stop();
         StopHintPulse();
+        ClearSelection();
+    }
+
+    private void ClearSelection()
+    {
+        EventSystem events = EventSystem.current;
+        GameObject selected = events != null ? events.currentSelectedGameObject : null;
+        if (selected != null && selected.transform.IsChildOf(transform))
+            events.SetSelectedGameObject(null);
     }
 
     internal bool TryShow(GameManager gameManager, CanvasGroup canvasGroup)
@@ -131,9 +142,10 @@ public sealed class VictoryUI : MonoBehaviour
         run = new LeaderboardEntry
         {
             centiseconds = gameManager.RunElapsedCentiseconds,
+            milliseconds = gameManager.RunElapsedMilliseconds,
             coins = gameManager.CollectedCoins
         };
-        if (timeText != null) timeText.text = GameplayUI.FormatRunTime(run.centiseconds);
+        if (timeText != null) timeText.text = FormatRunTime(run.milliseconds);
         if (coinsText != null) coinsText.text = FormatCoins(run.coins);
         scoreText.text = FormatScore(0);
 
@@ -145,6 +157,7 @@ public sealed class VictoryUI : MonoBehaviour
         RenderLeaderboard();
 
         victoryCanvas = canvasGroup;
+        gameManager.ShowVictoryMenu(this);
         stage = Stage.ShowingScore;
         if (isActiveAndEnabled) ResumePresentation();
         return true;
@@ -156,8 +169,6 @@ public sealed class VictoryUI : MonoBehaviour
 
         victoryCanvas.interactable = true;
         victoryCanvas.blocksRaycasts = true;
-        Cursor.lockState = CursorLockMode.None;
-        Cursor.visible = true;
 
         switch (stage)
         {
@@ -301,6 +312,7 @@ public sealed class VictoryUI : MonoBehaviour
         initialsInput.DeactivateInputField();
         enterNamePanel.interactable = false;
         enterNamePanel.blocksRaycasts = false;
+        ClearSelection();
         StartCoroutine(ShowScoreboard());
     }
 
@@ -431,10 +443,13 @@ public sealed class VictoryUI : MonoBehaviour
 
         foreach (LeaderboardEntry entry in saved.entries)
         {
-            if (entry == null || entry.centiseconds < 0 || entry.coins < 0 ||
+            if (entry == null || entry.milliseconds < 0 || entry.centiseconds < 0 ||
+                entry.centiseconds > long.MaxValue / 10 || entry.coins < 0 ||
                 !TryGetInitials(entry.initials, out string validatedInitials) || validatedInitials != entry.initials)
                 continue;
 
+            // Older saves only stored centiseconds.
+            if (entry.milliseconds == 0) entry.milliseconds = entry.centiseconds * 10;
             InsertEntry(leaderboard.entries, entry);
         }
         return leaderboard;
@@ -459,7 +474,7 @@ public sealed class VictoryUI : MonoBehaviour
         int byScore = second.Score.CompareTo(first.Score);
         if (byScore != 0) return byScore;
 
-        int byTime = first.centiseconds.CompareTo(second.centiseconds);
+        int byTime = first.milliseconds.CompareTo(second.milliseconds);
         return byTime != 0 ? byTime : second.coins.CompareTo(first.coins);
     }
 
@@ -482,6 +497,9 @@ public sealed class VictoryUI : MonoBehaviour
         initials = text.ToUpperInvariant();
         return true;
     }
+
+    private static string FormatRunTime(long milliseconds) => string.Format(CultureInfo.InvariantCulture,
+        "{0:00}:{1:00}:{2:000}", milliseconds / 60000, milliseconds / 1000 % 60, milliseconds % 1000);
 
     private static string FormatCoins(int coins) => coins.ToString("D3", CultureInfo.InvariantCulture);
     private static string FormatScore(long score) => score.ToString("N0", LeaderboardScoreFormat);

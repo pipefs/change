@@ -90,9 +90,7 @@ public class OrbitCamera : MonoBehaviour
     private RaycastHit[] obstructionHitResults = new RaycastHit[32];
     private SphereCollider originOverlapProbe;
 
-#if UNITY_WEBGL && !UNITY_EDITOR
     private bool wasCursorLocked;
-#endif
 
     private void Awake()
     {
@@ -192,15 +190,23 @@ public class OrbitCamera : MonoBehaviour
 
     private void Update()
     {
-        if (!initialized || finalShotActive || IsRestarting ||
-            GameManager.IsInMainMenu || !lockCursorOnStart) return;
+        if (GameManager.IsMenuCursorVisible)
+        {
+            wasCursorLocked = false;
+            return;
+        }
+
+        if (!initialized || finalShotActive || IsRestarting || !lockCursorOnStart) return;
 
         bool cursorLocked = Cursor.lockState == CursorLockMode.Locked;
-#if UNITY_WEBGL && !UNITY_EDITOR
         if (cursorLocked && !wasCursorLocked) ResetMouseCapture();
         wasCursorLocked = cursorLocked;
-#endif
-        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+
+        GameManager manager = GameManager.Instance;
+        bool escapeBelongsToPauseMenu = manager != null &&
+            (manager.State == GameManager.GameState.ResumeCountdown ||
+             (manager.State == GameManager.GameState.Playing && manager.PauseMenuAvailable));
+        if (!escapeBelongsToPauseMenu && Keyboard.current?.escapeKey.wasPressedThisFrame == true)
             SetCursorLocked(false);
         else if (!cursorLocked &&
                  Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
@@ -209,7 +215,7 @@ public class OrbitCamera : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (GameManager.IsInMainMenu) return;
+        if (GameManager.IsInMainMenu || GameManager.IsPauseMenuOpen) return;
 
         if (!initialized)
         {
@@ -242,7 +248,7 @@ public class OrbitCamera : MonoBehaviour
             return;
         }
 
-        // The opening countdown pauses the world while the camera remains interactive.
+        // Both countdowns pause the world while the camera remains interactive.
         float deltaTime = GameManager.GameplayControlsBlocked ? Time.unscaledDeltaTime : Time.deltaTime;
         if (deltaTime <= 0f) return;
         // Parallel-transport the orbit across the changing gravitational up axis.
@@ -634,12 +640,7 @@ public class OrbitCamera : MonoBehaviour
     private void SetCursorLocked(bool locked)
     {
         Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
-#if UNITY_WEBGL && !UNITY_EDITOR
-        // The browser hides a locked pointer. Keep it visible while a request is pending.
-        Cursor.visible = true;
-#else
-        Cursor.visible = !locked;
-#endif
+        if (GameManager.Instance == null) Cursor.visible = !locked;
         if (locked) ResetMouseCapture();
     }
 

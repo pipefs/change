@@ -1,0 +1,24 @@
+name: change-https
+
+services:
+  web:
+    image: caddy:2-alpine
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - type: bind
+        source: ${CHANGE_BUILD_DIR:-/home/pipe/Documents/UnityBuild/Change}
+        target: /srv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy-data:/data
+
+volumes:
+  caddy-data:

@@ -214,6 +214,7 @@ public class PlayerController : MonoBehaviour
     // One Unity behaviour owns the fixed-step order and all Inspector values.
     // Sensor and motor are ordinary C# objects, without their own Update loops.
     private PlayerGround sensor;
+    private PlayerSafeRespawn safeRespawn;
     private PlayerMovement motor;
 
     // One surface reference governs gravity, orientation and airborne takeoff.
@@ -280,6 +281,7 @@ public class PlayerController : MonoBehaviour
         if (planetGravity == null)
             Debug.LogWarning("PlayerController needs a Planet reference.", this);
         sensor = new PlayerGround(rb, capsuleCollider, planetGravity);
+        safeRespawn = new PlayerSafeRespawn(capsuleCollider, sensor, standingCapsuleHeight, standingCapsuleCenter);
         motor = new PlayerMovement(rb, sensor);
         ApplyRuntimeSettings();
     }
@@ -304,6 +306,7 @@ public class PlayerController : MonoBehaviour
 
     private void OnDisable()
     {
+        safeRespawn?.ResetContact();
         // A respawn or external disable must cancel an in-progress trip first.
         // GameManager owns DimensionSwitcher while respawning, so do not re-enable it here.
         if (IsTransferring)
@@ -429,6 +432,7 @@ public class PlayerController : MonoBehaviour
         // Keep this component enabled so OrbitCamera can read the held OrientationUp.
         if (GameManager.GameplayControlsBlocked || IsTransferring)
         {
+            safeRespawn?.ResetContact();
             pendingSpring = conflictingSpring = null;
             return;
         }
@@ -605,6 +609,12 @@ public class PlayerController : MonoBehaviour
             }
         }
         if (jumped) motor.ClearPlatformSupport();
+
+        if (GameManager.Instance != null && GameManager.Instance.State == GameManager.GameState.Playing)
+        {
+            Collider stableSupport = grounded && !jumped && sensor.HasFreshPhysicalContact ? ground.Collider : null;
+            safeRespawn.Observe(new Pose(rb.position, rb.rotation), planetGravity, stableSupport, groundMask);
+        }
 
         if (jumpMode == JumpMode.Long)
         {
@@ -967,6 +977,7 @@ public class PlayerController : MonoBehaviour
         }
 
         Planet previous = planetGravity;
+        if (previous != newGravity) safeRespawn?.Clear();
         planetGravity = newGravity;
         UpDirection = newGravity.GetUpDirection(rb.position);
         sensor?.SetGravitySource(newGravity);
@@ -1057,6 +1068,7 @@ public class PlayerController : MonoBehaviour
         rb.rotation = arrivalRotation;
         transform.SetPositionAndRotation(destinationPosition, arrivalRotation);
         SetGravitySource(destinationGravity);
+        safeRespawn?.Clear();
 
         if (arrivalPlatform != null)
         {
@@ -1160,6 +1172,8 @@ public class PlayerController : MonoBehaviour
         Pose previousPose = default;
         if (teleports)
         {
+            // Impulse launches keep the player's current position, so launch
+            // offset is only ever read through the Teleport destination path.
             if (!TryGetSpringDestination(spring, out destination)) return false;
 
             previousPose = new Pose(transform.position, transform.rotation);
@@ -1198,8 +1212,10 @@ public class PlayerController : MonoBehaviour
 
     private bool TryGetSpringDestination(Spring spring, out Pose destination)
     {
-        Vector3 foot = spring.LaunchFoot;
-        Vector3 up = planetGravity.GetUpDirection(foot);
+        // Only Teleport springs reach this method; impulse launches never use
+        // the Spring's Launch Offset.
+        Vector3 teleportFoot = spring.TeleportFoot;
+        Vector3 up = planetGravity.GetUpDirection(teleportFoot);
         Vector3 forward = Vector3.ProjectOnPlane(spring.transform.forward, up);
         if (forward.sqrMagnitude < MinDirectionSqr)
             forward = Vector3.ProjectOnPlane(spring.transform.right, up);
@@ -1207,7 +1223,7 @@ public class PlayerController : MonoBehaviour
 
         PlayerGround.CapsuleGeometry standing = PlayerGround.CapsuleGeometry.FromCollider(
             capsuleCollider, standingCapsuleHeight, standingCapsuleCenter);
-        Vector3 center = foot + up * standing.HalfHeight;
+        Vector3 center = teleportFoot + up * standing.HalfHeight;
         if (!IsSpringLaunchClear(standing.AtPose(center, up)))
         {
             Debug.LogWarning($"Spring '{spring.name}' has a blocked launch point. Adjust Launch Offset until the standing player capsule fits.", spring);
@@ -1262,6 +1278,7 @@ public class PlayerController : MonoBehaviour
 
     public void SetDimensionCollisionMasks(LayerMask mask)
     {
+        safeRespawn?.ResetContact();
         groundMask = mask;
         ceilingMask = mask;
         ApplyRuntimeSettings();
@@ -1288,6 +1305,12 @@ public class PlayerController : MonoBehaviour
             if (!floorInNewDimension)
                 SetSurface(null);
         }
+    }
+
+    internal bool TryGetSafeRespawnPose(out Pose pose)
+    {
+        pose = default;
+        return safeRespawn != null && safeRespawn.TryGetPose(planetGravity, groundMask, out pose);
     }
 
 #if UNITY_EDITOR

@@ -3,6 +3,10 @@ using UnityEngine;
 [RequireComponent(typeof(Collider))]
 public sealed class Defeat : MonoBehaviour
 {
+    public enum DefeatType { Normal = 0, Special = 1 }
+
+    [SerializeField] private DefeatType defeatType = DefeatType.Normal;
+
     private GameManager gameManager;
 
     private void Start()
@@ -16,6 +20,6 @@ public sealed class Defeat : MonoBehaviour
     private void OnTriggerEnter(Collider other)
     {
         if (gameManager != null && gameManager.IsPlayer(other))
-            gameManager.Die();
+            gameManager.Die(defeatType);
     }
 }

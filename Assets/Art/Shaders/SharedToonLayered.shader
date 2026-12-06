@@ -22,7 +22,14 @@ Shader "Custom/SharedToonLayered"
 
     SubShader
     {
-        Tags { "RenderPipeline" = "UniversalPipeline" "RenderType" = "Opaque" "Queue" = "Geometry" }
+        // The color bands and noise need each mesh's original object-space vertices.
+        Tags
+        {
+            "RenderPipeline" = "UniversalPipeline"
+            "RenderType" = "Opaque"
+            "Queue" = "Geometry"
+            "DisableBatching" = "True"
+        }
         LOD 200
 
         HLSLINCLUDE

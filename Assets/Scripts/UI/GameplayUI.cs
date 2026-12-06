@@ -3,6 +3,7 @@ using PrimeTween;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Serialization;
 
 public sealed class GameplayUI : MonoBehaviour
 {
@@ -27,6 +28,8 @@ public sealed class GameplayUI : MonoBehaviour
 
     [Header("Speedrun")]
     [SerializeField] private TMP_Text speedrunTimerText;
+    [FormerlySerializedAs("timerMillisecondsFontSize")]
+    [SerializeField, Min(1)] private int timerCentisecondsFontSize = 30;
     [SerializeField] private TMP_Text countdownText;
 
     [Header("Dimension Indicator")]
@@ -171,11 +174,10 @@ public sealed class GameplayUI : MonoBehaviour
         long centiseconds = gameManager != null ? gameManager.RunElapsedCentiseconds : 0L;
         if (centiseconds == displayedRunCentiseconds) return;
         displayedRunCentiseconds = centiseconds;
-        speedrunTimerText.text = FormatRunTime(centiseconds);
+        speedrunTimerText.text = string.Format(CultureInfo.InvariantCulture,
+            "{0:00}:{1:00}.<size={3}>{2:00}</size>",
+            centiseconds / 6000, centiseconds / 100 % 60, centiseconds % 100, timerCentisecondsFontSize);
     }
-
-    internal static string FormatRunTime(long centiseconds) => string.Format(CultureInfo.InvariantCulture,
-        "{0:00}:{1:00}.{2:00}", centiseconds / 6000, centiseconds / 100 % 60, centiseconds % 100);
 
     /// <summary>
     /// Replaces the current notification. Visible duration starts after fade-in.

@@ -121,7 +121,7 @@ Material:
     - _FoamSoftness: 0.15
     - _FoamSpeed: 0
     - _FoamThreshold: 0.468
-    - _FoamWidth: 0.15
+    - _FoamWidth: 0.1
     - _GlossMapScale: 0
     - _Glossiness: 0
     - _GlossyReflections: 0

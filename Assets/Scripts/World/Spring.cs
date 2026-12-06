@@ -11,7 +11,7 @@ public sealed class Spring : MonoBehaviour
     private LaunchMode launchMode = LaunchMode.Impulse;
     [SerializeField, Min(0f)] private float launchSpeed = 14f;
     [SerializeField, Min(0f)] private float activationCooldown = 0.15f;
-    [SerializeField, Range(-2f, 2f), Tooltip("Teleport mode only. Distance in world units from the trigger's top center, along the Spring's local up.")]
+    [SerializeField, Range(-2f, 2f), Tooltip("Teleport mode only. Distance in world units from the trigger's top center along the Spring's local up. Ignored in Impulse mode.")]
     private float launchOffset = 0.05f;
 
     [Header("Sound")]
@@ -37,7 +37,7 @@ public sealed class Spring : MonoBehaviour
     public float LaunchSpeed => launchSpeed;
     internal bool TeleportsPlayer => launchMode == LaunchMode.Teleport;
     internal Vector3 LaunchDirection => transform.up;
-    internal Vector3 LaunchFoot => GetLaunchFoot(trigger);
+    internal Vector3 TeleportFoot => GetTeleportFoot(trigger);
     internal bool CanLaunch => isActiveAndEnabled && trigger != null && trigger.enabled && trigger.isTrigger &&
         launchSpeed > 0f && Time.fixedTimeAsDouble >= nextActivationTime;
 
@@ -108,17 +108,25 @@ public sealed class Spring : MonoBehaviour
             visualRoot.localScale = originalVisualScale;
     }
 
-    private Vector3 GetLaunchFoot(BoxCollider box)
+    private Vector3 GetLaunchTop(BoxCollider box)
     {
         Vector3 top = box.center + Vector3.up * (box.size.y * 0.5f);
-        return transform.TransformPoint(top) + LaunchDirection * launchOffset;
+        return transform.TransformPoint(top);
+    }
+
+    private Vector3 GetTeleportFoot(BoxCollider box)
+    {
+        Vector3 origin = GetLaunchTop(box);
+        // Launch Offset is a Teleport-only destination adjustment; Impulse
+        // launches must always use the unshifted trigger top.
+        return TeleportsPlayer ? origin + LaunchDirection * launchOffset : origin;
     }
 
     private void OnDrawGizmosSelected()
     {
         if (!TryGetComponent(out BoxCollider box)) return;
         Gizmos.color = Color.green;
-        Vector3 origin = TeleportsPlayer ? GetLaunchFoot(box) : transform.TransformPoint(box.center);
+        Vector3 origin = TeleportsPlayer ? GetTeleportFoot(box) : transform.TransformPoint(box.center);
         if (TeleportsPlayer) Gizmos.DrawSphere(origin, 0.06f);
         Gizmos.DrawRay(origin, LaunchDirection * 1.5f);
     }

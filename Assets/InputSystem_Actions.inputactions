@@ -494,6 +494,17 @@
                 },
                 {
                     "name": "",
+                    "id": "27b1286f-ea5c-430c-b304-5fde7005a4ba",
+                    "path": "<Keyboard>/shift",
+                    "interactions": "",
+                    "processors": "",
+                    "groups": "Keyboard&Mouse",
+                    "action": "Crouch",
+                    "isComposite": false,
+                    "isPartOfComposite": false
+                },
+                {
+                    "name": "",
                     "id": "7295d114-13da-40f6-96e6-9f1c45f46362",
                     "path": "<Mouse>/rightButton",
                     "interactions": "",
