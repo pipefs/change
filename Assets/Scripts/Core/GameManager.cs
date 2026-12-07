@@ -14,7 +14,7 @@ public sealed class GameManager : MonoBehaviour
     internal const float CountdownGoDuration = 0.6f;
 
     public static GameManager Instance { get; private set; }
-    public enum GameState { Playing, Defeat, Victory, Countdown, Restarting, MainMenu, Paused, ResumeCountdown }
+    public enum GameState { Playing, Defeat, Victory, Countdown, Restarting, MainMenu, Paused, ResumeCountdown, CelebratingNucleo }
 
     internal static bool IsInMainMenu => Instance != null && Instance.State == GameState.MainMenu;
     internal static bool IsPauseMenuOpen => Instance != null && Instance.State == GameState.Paused;
@@ -23,9 +23,11 @@ public sealed class GameManager : MonoBehaviour
          Instance.victoryMenu != null && Instance.victoryMenu.isActiveAndEnabled);
     internal static bool IsRunPaused => Instance != null &&
         (Instance.State == GameState.Paused || Instance.State == GameState.ResumeCountdown);
+    internal static bool IsCelebratingNucleo => Instance != null &&
+        Instance.State == GameState.CelebratingNucleo;
     internal bool PauseMenuAvailable => pauseUIReady && pauseUI != null && pauseUI.isActiveAndEnabled;
     internal static bool GameplayControlsBlocked => Instance != null &&
-        (IsRunPaused || Instance.State == GameState.MainMenu || Instance.State == GameState.Countdown ||
+        (IsRunPaused || IsCelebratingNucleo || Instance.State == GameState.MainMenu || Instance.State == GameState.Countdown ||
             Instance.State == GameState.Restarting ||
             Instance.runStartFrame == Time.frameCount);
 
@@ -53,6 +55,8 @@ public sealed class GameManager : MonoBehaviour
 
     [Header("Nucleos")]
     [SerializeField, Min(1)] private int totalNucleos = 1;
+    [SerializeField, Tooltip("Orden de los núcleos para el aviso de Objetivo.")]
+    private Nucleo[] nucleoOrder = Array.Empty<Nucleo>();
 
     public int TotalNucleos => Mathf.Max(1, totalNucleos);
     public int CollectedNucleos { get; private set; }
@@ -60,6 +64,9 @@ public sealed class GameManager : MonoBehaviour
 
     /// <summary>Raised after a Nucleo is collected: collected count, required count.</summary>
     public event Action<int, int> NucleosChanged;
+    internal event Action<Nucleo> NucleoCelebrationStarted;
+    internal event Action<Nucleo> NucleoCelebrationEnded;
+    internal PlayerController Player => playerController;
 
     [Header("Monedas")]
     [SerializeField, Min(0), Tooltip("0 = sumar automáticamente el valor de las monedas presentes en la escena.")]
@@ -89,6 +96,8 @@ public sealed class GameManager : MonoBehaviour
     private double goShownAt;
     private double? runStartedAt;
     private double? runPausedAt;
+    private double nucleoCelebrationEndsAt;
+    private Nucleo celebratingNucleo;
     private double completedRunSeconds;
     private int runStartFrame = -1;
     private bool ownsWorldPause;
@@ -104,6 +113,7 @@ public sealed class GameManager : MonoBehaviour
 #endif
 
     public Checkpoint CurrentCheckpoint { get; private set; }
+    internal DimensionManager Dimensions => dimensionManager;
     private Transform currentArrivalPoint;
     private Vector3 startingPointPosition;
     private Quaternion startingPointRotation;
@@ -207,6 +217,8 @@ public sealed class GameManager : MonoBehaviour
     private void OnDisable()
     {
         restartKeyPressedAt = null;
+        if (State == GameState.CelebratingNucleo)
+            FinishNucleoCelebration(Time.unscaledTimeAsDouble);
         ResumeWorld();
     }
 
@@ -220,6 +232,12 @@ public sealed class GameManager : MonoBehaviour
         Keyboard keyboard = Keyboard.current;
         double now = Time.unscaledTimeAsDouble;
         if (UpdatePauseInput(keyboard, now)) return;
+        if (State == GameState.CelebratingNucleo)
+        {
+            if (now >= nucleoCelebrationEndsAt)
+                FinishNucleoCelebration(now);
+            return;
+        }
         if (UpdateRestartInput(keyboard, now)) return;
 
         if (State == GameState.Countdown || State == GameState.ResumeCountdown)
@@ -360,10 +378,7 @@ public sealed class GameManager : MonoBehaviour
         }
 
         if (State == GameState.ResumeCountdown)
-        {
-            runStartedAt += now - runPausedAt.Value;
-            runPausedAt = null;
-        }
+            ResumeRunClock(now);
         else
         {
             runStartedAt = now;
@@ -423,12 +438,56 @@ public sealed class GameManager : MonoBehaviour
     /// <summary>Counts a Nucleo once, only during play and while progress is incomplete.</summary>
     public bool TryCollectNucleo()
     {
+        return TryCollectNucleo(null);
+    }
+
+    internal bool TryCollectNucleo(Nucleo source)
+    {
         if (!isActiveAndEnabled || State != GameState.Playing || AllNucleosCollected)
             return false;
 
+        if (source != null)
+        {
+            double now = Time.unscaledTimeAsDouble;
+            runPausedAt = now;
+            nucleoCelebrationEndsAt = now + Nucleo.CelebrationDuration;
+            celebratingNucleo = source;
+            restartKeyPressedAt = null;
+            respawnOnRestartKeyRelease = false;
+            State = GameState.CelebratingNucleo;
+            PauseWorld();
+            SetCountdownStep(-1);
+            source.BeginCelebration();
+        }
+
         CollectedNucleos++;
         NucleosChanged?.Invoke(CollectedNucleos, TotalNucleos);
+        if (source != null)
+            NucleoCelebrationStarted?.Invoke(source);
         return true;
+    }
+
+    private void FinishNucleoCelebration(double now)
+    {
+        if (celebratingNucleo != null)
+            celebratingNucleo.gameObject.SetActive(false);
+        celebratingNucleo = null;
+        ResumeRunClock(now);
+        runStartFrame = Time.frameCount;
+        State = GameState.Playing;
+        ResumeWorld();
+
+        Nucleo nextNucleo = null;
+        if (!AllNucleosCollected)
+            nextNucleo = Array.Find(nucleoOrder, nucleo => nucleo != null && !nucleo.IsCollected);
+        NucleoCelebrationEnded?.Invoke(nextNucleo);
+    }
+
+    private void ResumeRunClock(double now)
+    {
+        if (!runPausedAt.HasValue) return;
+        runStartedAt += now - runPausedAt.Value;
+        runPausedAt = null;
     }
 
     /// <summary>Adds the value of one pickup while playing.</summary>

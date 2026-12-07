@@ -36,6 +36,8 @@ public sealed class PlanetTransfer : MonoBehaviour
     [Header("Rocket")]
     [SerializeField] private Transform seatPoint;
     [SerializeField] private DockSide initialDock = DockSide.A;
+    [SerializeField, Tooltip("Núcleo que se debe recoger para usar este cohete.")]
+    private Nucleo requiredNucleo;
 
     [Header("Rocket Particles")]
     [SerializeField] ParticleSystem redFire;
@@ -221,7 +223,11 @@ public sealed class PlanetTransfer : MonoBehaviour
         }
     }
 
-    public bool CanInteract(PlayerController player)
+    internal bool IsLocked => requiredNucleo != null && !requiredNucleo.IsCollected;
+
+    public bool CanInteract(PlayerController player) => !IsLocked && CanShowPrompt(player);
+
+    internal bool CanShowPrompt(PlayerController player)
     {
         if (!isActiveAndEnabled || tripInProgress || player == null ||
             !player.CanBeginPlanetTransfer || seatPoint == null ||

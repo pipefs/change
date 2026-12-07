@@ -22,6 +22,7 @@ public sealed class PlayerInteraction : MonoBehaviour
 
     private readonly Collider[] nearby = new Collider[48];
     private MonoBehaviour displayedTarget;
+    private string displayedLabel;
     private InteractionUI promptUI;
 
     public ChallengeCrystal NearbyCrystal { get; private set; }
@@ -81,6 +82,7 @@ public sealed class PlayerInteraction : MonoBehaviour
         if (promptUI != null) promptUI.Consume();
         // The next Update will show another prompt only if a target is valid.
         displayedTarget = null;
+        displayedLabel = null;
     }
 
     private void FindClosestInteractable()
@@ -99,7 +101,7 @@ public sealed class PlayerInteraction : MonoBehaviour
             EscapeShip escapeShip = candidate.GetComponentInParent<EscapeShip>();
             bool crystalAvailable = crystal != null && crystal.CanInteract;
             bool transferAvailable = transfer != null && playerController != null &&
-                transfer.CanInteract(playerController);
+                transfer.CanShowPrompt(playerController);
             bool escapeAvailable = escapeShip != null && escapeShip.CanInteract;
             if (!crystalAvailable && !transferAvailable && !escapeAvailable) continue;
 
@@ -122,6 +124,7 @@ public sealed class PlayerInteraction : MonoBehaviour
             if (promptUI != null) promptUI.Hide();
             promptUI = ui;
             displayedTarget = null;
+            displayedLabel = null;
         }
 
         MonoBehaviour candidate = NearbyEscapeShip != null
@@ -129,19 +132,23 @@ public sealed class PlayerInteraction : MonoBehaviour
             : NearbyTransfer != null
                 ? (MonoBehaviour)NearbyTransfer
                 : NearbyCrystal;
-        if (candidate == displayedTarget) return;
+        string label = candidate == null ? null
+            : NearbyEscapeShip != null ? escapeActionLabel
+            : NearbyTransfer != null ? (NearbyTransfer.IsLocked ? "BLOQUEADO" : transferActionLabel)
+            : crystalActionLabel;
+        if (candidate == displayedTarget && label == displayedLabel) return;
         displayedTarget = candidate;
+        displayedLabel = label;
 
         if (promptUI == null) return;
         if (candidate == null) promptUI.Hide();
-        else promptUI.Show(candidate, NearbyEscapeShip != null
-            ? escapeActionLabel
-            : NearbyTransfer != null ? transferActionLabel : crystalActionLabel);
+        else promptUI.Show(candidate, label);
     }
 
     private void ClearPrompt()
     {
         if (promptUI != null) promptUI.Hide();
         displayedTarget = null;
+        displayedLabel = null;
     }
 }

@@ -10,13 +10,16 @@ public sealed class GameplayUI : MonoBehaviour
     [Header("Objective Notification")]
     [SerializeField] private TMP_Text objectiveText;
     [SerializeField] private CanvasGroup objectiveCanvasGroup;
+    [SerializeField] private RectTransform objectiveIcon;
 
     [Header("Objective Transitions")]
     [SerializeField, Min(0f)] private float fadeInDuration = 0.35f;
     [SerializeField, Min(0f)] private float fadeOutDuration = 0.4f;
+    [SerializeField, Min(0.01f)] private float objectiveCharactersPerSecond = 55f;
 
     [Header("Nucleos")]
     [SerializeField] private GameManager gameManager;
+    [SerializeField] private NucleoCelebrationNotice celebrationNotice;
     [SerializeField] private TMP_Text nucleosCounterText;
     [SerializeField] private string finalObjectiveText = "Regresa al planeta 1 y encuentra tu nave";
     [SerializeField, Min(0f)] private float finalObjectiveDuration = 4f;
@@ -48,10 +51,13 @@ public sealed class GameplayUI : MonoBehaviour
     [SerializeField] private TMP_Text dimensionText;
 
     private Sequence objectiveSequence;
+    private Vector3 objectiveIconScale;
     private Sequence dimensionFadeSequence;
     private Sequence switchHintSequence;
     private Tween switchHintPulseTween;
     private Sequence coinPunchSequence;
+    private Tween nucleoCounterPunch;
+    private Vector3 nucleoCounterOriginalScale;
     private Sequence countdownSequence;
     private Vector3 countdownOriginalScale;
     private float countdownOriginalAlpha;
@@ -64,6 +70,9 @@ public sealed class GameplayUI : MonoBehaviour
 
     private void Awake()
     {
+        if (nucleosCounterText != null)
+            nucleoCounterOriginalScale = nucleosCounterText.transform.localScale;
+
         if (countdownText != null)
         {
             countdownOriginalScale = countdownText.transform.localScale;
@@ -81,6 +90,8 @@ public sealed class GameplayUI : MonoBehaviour
         objectiveCanvasGroup.alpha = 0f;
         objectiveCanvasGroup.interactable = false;
         objectiveCanvasGroup.blocksRaycasts = false;
+        if (objectiveIcon != null)
+            objectiveIconScale = objectiveIcon.localScale;
 
         if (dimensionCanvasGroup != null)
         {
@@ -180,27 +191,27 @@ public sealed class GameplayUI : MonoBehaviour
     }
 
     /// <summary>
-    /// Replaces the current notification. Visible duration starts after fade-in.
-    /// If another notification is already animating, it fades in from its current alpha.
+    /// Replaces the current notification. Visible duration starts when the message is fully revealed.
     /// </summary>
     public void ShowObjective(string message, float visibleDuration)
     {
-        if (!isActiveAndEnabled || objectiveText == null || objectiveCanvasGroup == null)
+        if (!isActiveAndEnabled || objectiveText == null || objectiveCanvasGroup == null ||
+            GameManager.IsCelebratingNucleo)
             return;
 
-        if (objectiveSequence.isAlive)
-            objectiveSequence.Stop();
-
+        ResetObjectiveAnimation();
         objectiveText.text = message ?? string.Empty;
+        objectiveText.ForceMeshUpdate();
+        int characterCount = objectiveText.textInfo.characterCount;
+        objectiveText.maxVisibleCharacters = 0;
 
         float hold = Mathf.Max(0f, visibleDuration);
         float fadeIn = Mathf.Max(0f, fadeInDuration);
         float fadeOut = Mathf.Max(0f, fadeOutDuration);
+        float reveal = characterCount > 0 ? characterCount / objectiveCharactersPerSecond : 0f;
 
-        if (fadeIn <= 0f)
-            objectiveCanvasGroup.alpha = 1f;
-
-        if (fadeIn <= 0f && hold <= 0f && fadeOut <= 0f)
+        objectiveCanvasGroup.alpha = fadeIn <= 0f ? 1f : 0f;
+        if (fadeIn <= 0f && reveal <= 0f && hold <= 0f && fadeOut <= 0f)
         {
             objectiveCanvasGroup.alpha = 0f;
             return;
@@ -209,7 +220,12 @@ public sealed class GameplayUI : MonoBehaviour
         objectiveSequence = Sequence.Create();
 
         if (fadeIn > 0f)
-            objectiveSequence.Chain(Tween.Alpha(objectiveCanvasGroup, 1f, fadeIn, Ease.InOutSine));
+            objectiveSequence.Group(Tween.Alpha(objectiveCanvasGroup, 1f, fadeIn, Ease.InOutSine));
+        if (reveal > 0f)
+            objectiveSequence.Group(Tween.Custom(objectiveText, 0f, characterCount, reveal,
+                (target, value) => target.maxVisibleCharacters = Mathf.FloorToInt(value), Ease.Linear));
+        if (objectiveIcon != null)
+            objectiveSequence.Group(Tween.PunchScale(objectiveIcon, objectiveIconScale * 0.21f, 0.45f));
 
         if (hold > 0f)
             objectiveSequence.ChainDelay(hold);
@@ -218,6 +234,16 @@ public sealed class GameplayUI : MonoBehaviour
             objectiveSequence.Chain(Tween.Alpha(objectiveCanvasGroup, 0f, fadeOut, Ease.InOutSine));
         else
             objectiveSequence.ChainCallback(() => objectiveCanvasGroup.alpha = 0f);
+    }
+
+    private void ResetObjectiveAnimation()
+    {
+        if (objectiveSequence.isAlive)
+            objectiveSequence.Stop();
+        if (objectiveIcon != null)
+            objectiveIcon.localScale = objectiveIconScale;
+        if (objectiveText != null)
+            objectiveText.maxVisibleCharacters = int.MaxValue;
     }
 
     /// <summary>
@@ -320,6 +346,8 @@ public sealed class GameplayUI : MonoBehaviour
         if (subscribedGameManager != null)
         {
             subscribedGameManager.NucleosChanged -= HandleNucleosChanged;
+            subscribedGameManager.NucleoCelebrationStarted -= HandleNucleoCelebrationStarted;
+            subscribedGameManager.NucleoCelebrationEnded -= HandleNucleoCelebrationEnded;
             subscribedGameManager.CoinsChanged -= HandleCoinsChanged;
             subscribedGameManager.CountdownChanged -= HandleCountdownChanged;
         }
@@ -328,6 +356,8 @@ public sealed class GameplayUI : MonoBehaviour
         if (subscribedGameManager != null)
         {
             subscribedGameManager.NucleosChanged += HandleNucleosChanged;
+            subscribedGameManager.NucleoCelebrationStarted += HandleNucleoCelebrationStarted;
+            subscribedGameManager.NucleoCelebrationEnded += HandleNucleoCelebrationEnded;
             subscribedGameManager.CoinsChanged += HandleCoinsChanged;
             subscribedGameManager.CountdownChanged += HandleCountdownChanged;
         }
@@ -348,9 +378,55 @@ public sealed class GameplayUI : MonoBehaviour
 
     private void HandleNucleosChanged(int collected, int total)
     {
+        if (GameManager.IsCelebratingNucleo) return;
         UpdateNucleosCounter(collected);
 
-        if (collected >= total && !finalObjectiveShown)
+        if (collected >= total)
+            ShowFinalObjective();
+    }
+
+    private void HandleNucleoCelebrationStarted(Nucleo nucleo)
+    {
+        ResetObjectiveAnimation();
+        objectiveCanvasGroup.alpha = 0f;
+        if (celebrationNotice != null)
+            celebrationNotice.Show(nucleo.AccentColor,
+                nucleosCounterText != null ? nucleosCounterText.rectTransform : null, AnimateNucleoCounter);
+        else
+            RefreshNucleosCounter();
+    }
+
+    private void HandleNucleoCelebrationEnded(Nucleo next)
+    {
+        RefreshNucleosCounter();
+        if (celebrationNotice != null)
+            celebrationNotice.Hide();
+        if (gameManager.AllNucleosCollected)
+            ShowFinalObjective();
+        else
+            ShowObjective(next != null ? $"Busca el siguiente núcleo: {next.ObjectiveName}" :
+                "Busca el siguiente núcleo", finalObjectiveDuration);
+    }
+
+    private void AnimateNucleoCounter()
+    {
+        RefreshNucleosCounter();
+        if (nucleosCounterText == null) return;
+
+        ResetNucleoCounterScale();
+        nucleoCounterPunch = Tween.PunchScale(nucleosCounterText.transform, nucleoCounterOriginalScale * 0.3f,
+            0.35f, useUnscaledTime: true);
+    }
+
+    private void ResetNucleoCounterScale()
+    {
+        if (nucleoCounterPunch.isAlive) nucleoCounterPunch.Stop();
+        if (nucleosCounterText != null) nucleosCounterText.transform.localScale = nucleoCounterOriginalScale;
+    }
+
+    private void ShowFinalObjective()
+    {
+        if (!finalObjectiveShown)
         {
             finalObjectiveShown = true;
             ShowObjective(finalObjectiveText, finalObjectiveDuration);
@@ -418,6 +494,8 @@ public sealed class GameplayUI : MonoBehaviour
         if (subscribedGameManager != null)
         {
             subscribedGameManager.NucleosChanged -= HandleNucleosChanged;
+            subscribedGameManager.NucleoCelebrationStarted -= HandleNucleoCelebrationStarted;
+            subscribedGameManager.NucleoCelebrationEnded -= HandleNucleoCelebrationEnded;
             subscribedGameManager.CoinsChanged -= HandleCoinsChanged;
             subscribedGameManager.CountdownChanged -= HandleCountdownChanged;
         }
@@ -426,8 +504,10 @@ public sealed class GameplayUI : MonoBehaviour
         if (dimensionManager != null)
             dimensionManager.DimensionChanged -= HandleDimensionChanged;
 
-        if (objectiveSequence.isAlive)
-            objectiveSequence.Stop();
+        ResetObjectiveAnimation();
+        ResetNucleoCounterScale();
+        if (celebrationNotice != null)
+            celebrationNotice.Hide();
         if (dimensionFadeSequence.isAlive)
             dimensionFadeSequence.Stop();
         if (switchHintSequence.isAlive)

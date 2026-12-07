@@ -9,6 +9,10 @@ internal sealed class PlayerSafeRespawn
     private const float MinimumFloorDot = 0.5f;
     private const float MinimumUprightDot = 0.95f;
     private const float HazardMargin = 0.04f;
+    private const float MaxEdgeShiftInRadii = 0.75f;
+    private const int EdgeSearchSteps = 4;
+    private const int EdgeSearchDirections = 8;
+    private const int EdgeRefinementSteps = 3;
 
     private readonly CapsuleCollider capsule;
     private readonly PlayerGround ground;
@@ -19,6 +23,7 @@ internal sealed class PlayerSafeRespawn
 
     private Collider confirmedSupport;
     private int contactSteps;
+    private Collider savedSupport;
     private Planet savedPlanet;
     private Pose savedPose;
     private Vector3 savedUp;
@@ -32,9 +37,11 @@ internal sealed class PlayerSafeRespawn
         this.standingCenter = standingCenter;
     }
 
-    internal void Observe(Pose pose, Planet planet, Collider support, int worldMask)
+    internal void Observe(Pose pose, Planet planet, PlayerGround.GroundInfo contact, int worldMask,
+        DimensionManager dimensions)
     {
-        if (!IsFixedFloor(support))
+        Collider support = contact.Collider;
+        if (!IsEligibleFloor(support, dimensions))
         {
             ResetContact();
             return;
@@ -45,23 +52,43 @@ internal sealed class PlayerSafeRespawn
             confirmedSupport = support;
             contactSteps = 0;
         }
-        if (contactSteps < RequiredContactSteps && ++contactSteps < RequiredContactSteps)
-            return;
+        if (contactSteps < RequiredContactSteps) contactSteps++;
+        if (contactSteps < RequiredContactSteps) return;
 
         PlatformOrientationSurface surface = support.GetComponentInParent<PlatformOrientationSurface>();
         Vector3 up = surface != null ? surface.FloorUp : planet.GetUpDirection(pose.position);
+        if (Vector3.Dot(pose.rotation * Vector3.up, up) < MinimumUprightDot) return;
+
         var candidate = new Pose(pose.position + up * SpawnLift, pose.rotation);
-        if (!IsSafe(candidate, up, worldMask, support)) return;
+        PlayerGround.CapsuleGeometry body = StandingCapsuleAt(candidate);
+        if (HasFixedSupport(body, up, worldMask, support))
+        {
+            if (!HasClearance(body, up)) return;
+        }
+        else
+        {
+            Vector3 inward = Vector3.ProjectOnPlane(contact.Point - body.Center, up);
+            if (inward.sqrMagnitude < 0.000001f)
+                inward = Vector3.ProjectOnPlane(pose.rotation * Vector3.forward, up);
+            if (!TryFindEdgeShift(body, up, inward.normalized, worldMask, support, out Vector3 shift))
+                return;
+            candidate.position += shift;
+        }
 
         savedPose = candidate;
         savedUp = up;
         savedPlanet = planet;
+        savedSupport = support;
     }
 
-    internal bool TryGetPose(Planet planet, int worldMask, out Pose pose)
+    internal bool TryGetPose(Planet planet, int worldMask, DimensionManager dimensions, out Pose pose)
     {
         pose = savedPose;
-        return savedPlanet != null && savedPlanet == planet && IsSafe(pose, savedUp, worldMask);
+        if (savedPlanet == null || savedPlanet != planet || !IsEligibleFloor(savedSupport, dimensions))
+            return false;
+
+        PlayerGround.CapsuleGeometry body = StandingCapsuleAt(pose);
+        return HasFixedSupport(body, savedUp, worldMask, savedSupport) && HasClearance(body, savedUp);
     }
 
     internal void ResetContact()
@@ -74,18 +101,57 @@ internal sealed class PlayerSafeRespawn
     {
         ResetContact();
         savedPlanet = null;
+        savedSupport = null;
     }
 
-    private bool IsSafe(Pose pose, Vector3 up, int worldMask, Collider requiredSupport = null)
+    private PlayerGround.CapsuleGeometry StandingCapsuleAt(Pose pose)
     {
-        Vector3 axis = pose.rotation * Vector3.up;
-        if (Vector3.Dot(axis, up) < MinimumUprightDot) return false;
-
         Vector3 centerOffset = Vector3.Scale(standingCenter, capsule.transform.lossyScale);
-        PlayerGround.CapsuleGeometry body = PlayerGround.CapsuleGeometry
+        return PlayerGround.CapsuleGeometry
             .FromCollider(capsule, standingHeight, standingCenter)
-            .AtPose(pose.position + pose.rotation * centerOffset, axis);
-        return HasFixedSupport(body, up, worldMask, requiredSupport) && HasClearance(body, up);
+            .AtPose(pose.position + pose.rotation * centerOffset, pose.rotation * Vector3.up);
+    }
+
+    private bool TryFindEdgeShift(PlayerGround.CapsuleGeometry body, Vector3 up, Vector3 inward,
+        int worldMask, Collider support, out Vector3 shift)
+    {
+        float step = body.Radius * MaxEdgeShiftInRadii / EdgeSearchSteps;
+        Quaternion turn = Quaternion.AngleAxis(360f / EdgeSearchDirections, up);
+        shift = default;
+        for (int ring = 1; ring <= EdgeSearchSteps; ring++)
+        {
+            float distance = ring * step;
+            float shortest = float.PositiveInfinity;
+            Vector3 direction = inward;
+            for (int i = 0; i < EdgeSearchDirections; i++, direction = turn * direction)
+            {
+                if (!IsEdgeShiftSafe(body, up, direction * distance, worldMask, support))
+                    continue;
+
+                // Keep the shortest confirmed shift along this direction.
+                float low = distance - step;
+                float high = distance;
+                for (int attempt = 0; attempt < EdgeRefinementSteps; attempt++)
+                {
+                    float half = (low + high) * 0.5f;
+                    if (IsEdgeShiftSafe(body, up, direction * half, worldMask, support)) high = half;
+                    else low = half;
+                }
+
+                if (high >= shortest) continue;
+                shortest = high;
+                shift = direction * high;
+            }
+            if (shift != Vector3.zero) return true;
+        }
+        return false;
+    }
+
+    private bool IsEdgeShiftSafe(PlayerGround.CapsuleGeometry body, Vector3 up, Vector3 shift,
+        int worldMask, Collider support)
+    {
+        PlayerGround.CapsuleGeometry shifted = body.AtPose(body.Center + shift, body.AxisUp);
+        return HasFixedSupport(shifted, up, worldMask, support) && HasClearance(shifted, up);
     }
 
     private bool HasFixedSupport(PlayerGround.CapsuleGeometry body, Vector3 up,
@@ -106,11 +172,9 @@ internal sealed class PlayerSafeRespawn
             nearestDistance = hit.distance;
         }
 
-        Collider support = nearest.collider;
-        if (!IsFixedFloor(support) || (requiredSupport != null && support != requiredSupport))
-            return false;
+        if (nearest.collider != requiredSupport) return false;
 
-        PlatformOrientationSurface surface = support.GetComponentInParent<PlatformOrientationSurface>();
+        PlatformOrientationSurface surface = requiredSupport.GetComponentInParent<PlatformOrientationSurface>();
         return surface == null
             ? Vector3.Dot(nearest.normal, up) >= MinimumFloorDot
             : surface.isActiveAndEnabled &&
@@ -142,8 +206,9 @@ internal sealed class PlayerSafeRespawn
         !Physics.GetIgnoreLayerCollision(capsule.gameObject.layer, other.gameObject.layer) &&
         !Physics.GetIgnoreCollision(capsule, other);
 
-    private static bool IsFixedFloor(Collider support) => support != null && support.enabled &&
+    private static bool IsEligibleFloor(Collider support, DimensionManager dimensions) => support != null && support.enabled &&
         support.gameObject.activeInHierarchy && !support.isTrigger && support.attachedRigidbody == null &&
+        (dimensions == null || !dimensions.IsInDimensionHierarchy(support.transform)) &&
         support.GetComponentInParent<MovingPlatform>() == null &&
         support.GetComponentInParent<TemporaryPlatform>() == null && !IsHazard(support);
 

@@ -71,6 +71,10 @@ public sealed class DimensionManager : MonoBehaviour
     public int ActiveWorldMask => (1 << layerShared) |
         (1 << (CurrentDimension == Dimension.A ? layerA : layerB));
 
+    internal bool IsInDimensionHierarchy(Transform target) =>
+        (dimensionA != null && target.IsChildOf(dimensionA)) ||
+        (dimensionB != null && target.IsChildOf(dimensionB));
+
     private void Awake()
     {
         if (dimensionA == null || dimensionB == null || shared == null ||

@@ -190,6 +190,8 @@ public class OrbitCamera : MonoBehaviour
 
     private void Update()
     {
+        if (GameManager.IsCelebratingNucleo) return;
+
         if (GameManager.IsMenuCursorVisible)
         {
             wasCursorLocked = false;
@@ -215,7 +217,7 @@ public class OrbitCamera : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (GameManager.IsInMainMenu || GameManager.IsPauseMenuOpen) return;
+        if (GameManager.IsInMainMenu || GameManager.IsPauseMenuOpen || GameManager.IsCelebratingNucleo) return;
 
         if (!initialized)
         {

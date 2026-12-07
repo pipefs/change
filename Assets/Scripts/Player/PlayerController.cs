@@ -610,10 +610,11 @@ public class PlayerController : MonoBehaviour
         }
         if (jumped) motor.ClearPlatformSupport();
 
-        if (GameManager.Instance != null && GameManager.Instance.State == GameManager.GameState.Playing)
+        GameManager manager = GameManager.Instance;
+        if (manager != null && manager.State == GameManager.GameState.Playing)
         {
-            Collider stableSupport = grounded && !jumped && sensor.HasFreshPhysicalContact ? ground.Collider : null;
-            safeRespawn.Observe(new Pose(rb.position, rb.rotation), planetGravity, stableSupport, groundMask);
+            PlayerGround.GroundInfo contact = grounded && !jumped && sensor.HasFreshPhysicalContact ? ground : default;
+            safeRespawn.Observe(new Pose(rb.position, rb.rotation), planetGravity, contact, groundMask, manager.Dimensions);
         }
 
         if (jumpMode == JumpMode.Long)
@@ -1310,7 +1311,8 @@ public class PlayerController : MonoBehaviour
     internal bool TryGetSafeRespawnPose(out Pose pose)
     {
         pose = default;
-        return safeRespawn != null && safeRespawn.TryGetPose(planetGravity, groundMask, out pose);
+        return safeRespawn != null &&
+            safeRespawn.TryGetPose(planetGravity, groundMask, GameManager.Instance?.Dimensions, out pose);
     }
 
 #if UNITY_EDITOR
